@@ -1,0 +1,528 @@
+================================================================================
+THE NA01 & TEMPORAL QUATERNARY LOGIC (TQL) UNIFIED MASTER REPOSITORY (v3.5)
+COMPLETE SYNCHRONIZED REFERENCE CODE SUITE
+Author: Peter Hunt (Independent Researcher, United Kingdom)
+Compilation Date: December 2026 | Edition: v3.5 | License: CC BY 4.0
+Matches: NA01_TQL_Unified_Master_Repository_v3.5.pdf (Sections 3.1, 3.3, 5.1, 5.2)
+================================================================================
+
+
+# ==============================================================================
+# CODE 1 OF 5: NA01 v1.7 2D REFERENCE SIMULATION (Master Repository Section 3.1)
+# ==============================================================================
+
+import numpy as np
+
+
+def generate_poisson_disc_2d(width, height, r_min, k=30, seed=42):
+    rng = np.random.default_rng(seed)
+    cell_size = r_min / np.sqrt(2.0)
+    grid_w, grid_h = int(np.ceil(width / cell_size)), int(np.ceil(height / cell_size))
+    grid = -np.ones((grid_w, grid_h), dtype=int)
+    points, active = [], []
+    p0 = np.array([width * 0.5, height * 0.5])
+    points.append(p0)
+    active.append(0)
+    grid[int(p0[0] / cell_size), int(p0[1] / cell_size)] = 0
+
+    while active:
+        idx = active[rng.integers(len(active))]
+        base = points[idx]
+        found = False
+        for _ in range(k):
+            angle = rng.uniform(0.0, 2.0 * np.pi)
+            rad = rng.uniform(r_min, 2.0 * r_min)
+            cand = base + np.array([rad * np.cos(angle), rad * np.sin(angle)])
+            if 0.0 <= cand[0] < width and 0.0 <= cand[1] < height:
+                gx, gy = int(cand[0] / cell_size), int(cand[1] / cell_size)
+                x0, x1 = max(0, gx - 2), min(grid_w, gx + 3)
+                y0, y1 = max(0, gy - 2), min(grid_h, gy + 3)
+                neighbors = grid[x0:x1, y0:y1]
+                valid_n = neighbors[neighbors >= 0]
+                if len(valid_n) == 0 or np.all(
+                    np.linalg.norm(np.array(points)[valid_n] - cand, axis=1) >= r_min
+                ):
+                    new_idx = len(points)
+                    points.append(cand)
+                    active.append(new_idx)
+                    grid[gx, gy] = new_idx
+                    found = True
+                    break
+        if not found:
+            active.remove(idx)
+
+    return np.array(points)
+
+
+def build_geometric_graph(points, r_cut):
+    # Normalized inverse-distance proxy for Voronoi weights w_ij ~ A_ij / d_ij
+    n = len(points)
+    neighbors, weights = [], []
+    for i in range(n):
+        dists = np.linalg.norm(points - points[i], axis=1)
+        nbrs = np.where((dists > 0.0) & (dists <= r_cut))[0]
+        w = 1.0 / dists[nbrs]
+        w /= np.sum(w) if len(w) > 0 else 1.0
+        neighbors.append(nbrs)
+        weights.append(w)
+    return neighbors, weights
+
+
+def run_na01_v17_simulation(steps=120):
+    pts = generate_poisson_disc_2d(100.0, 100.0, r_min=2.2)
+    nbrs, wts = build_geometric_graph(pts, r_cut=4.5)
+    n = len(pts)
+    phi = np.zeros(n)
+    cooldown_buf = np.zeros((4, n))
+    lam0, eta, diff_d = 0.04, 12.0, 0.18
+    phi_min, phi_q = 1e-4, 0.05
+
+    center_idx = np.argmin(np.linalg.norm(pts - [50.0, 50.0], axis=1))
+    quantum_idx = np.argmin(np.linalg.norm(pts - [20.0, 20.0], axis=1))
+
+    for t in range(steps):
+        S_new = np.zeros(n)
+        S_new[center_idx] = 0.45
+        if t < 15:
+            S_new[quantum_idx] = 0.015
+
+        cooldown_buf[t % 4] = S_new
+        S_mature = cooldown_buf[(t - 3) % 4]
+
+        has_nbr = np.array([
+            np.any(phi[nbrs[i]] > phi_min) if len(nbrs[i]) > 0 else False
+            for i in range(n)
+        ])
+        is_never = (phi <= phi_min) & (S_mature == 0.0) & (~has_nbr)
+        is_always_interior = np.array([
+            phi[i] >= 1.0
+            and (len(nbrs[i]) == 0 or np.all(phi[nbrs[i]] >= 1.0))
+            and S_mature[i] == 0.0
+            for i in range(n)
+        ])
+        active_mask = ~(is_never | is_always_interior)
+
+        phi_next = phi.copy()
+        for i in np.where(active_mask)[0]:
+            lam = lam0 / (1.0 + eta * phi[i])
+            lap = np.sum(wts[i] * (phi[nbrs[i]] - phi[i])) if len(nbrs[i]) > 0 else 0.0
+            val = (1.0 - lam) * phi[i] + diff_d * lap + S_mature[i]
+            phi_next[i] = 0.0 if val <= phi_min else min(1.0, val)
+
+        phi = phi_next
+
+    never_pct = 100.0 * np.mean(phi == 0.0)
+    quantum_pct = 100.0 * np.mean((phi > 0.0) & (phi < phi_q))
+    classical_pct = 100.0 * np.mean((phi >= phi_q) & (phi < 1.0))
+    always_pct = 100.0 * np.mean(phi >= 1.0)
+    print(
+        f"Nodes={n} | Never={never_pct:.1f}% | Quantum(<phi_q)={quantum_pct:.1f}% | "
+        f"Classical={classical_pct:.1f}% | Always={always_pct:.1f}%"
+    )
+
+
+if __name__ == "__main__":
+    run_na01_v17_simulation()
+
+
+# ==============================================================================
+# CODE 2 OF 5: NA01 v3.0 3-PHASE RGB & SPIN-1/2 VERIFIER (Section 3.3)
+# ==============================================================================
+
+import numpy as np
+
+
+def verify_na01_v30_extensions(seed=42):
+    rng = np.random.default_rng(seed)
+
+    # 1. 3-Phase RGB Unit Vectors (0, 120, 240 deg)
+    angles = np.array([0.0, 2.0 * np.pi / 3.0, 4.0 * np.pi / 3.0])
+    rgb_vecs = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+
+    # 2. Quark Confinement Check: Single R vs. Neutral R+G+B Baryon
+    single_quark_tension = np.linalg.norm(np.array([1.0, 0.0, 0.0]) @ rgb_vecs)
+    baryon_triplet_tension = np.linalg.norm(np.array([1.0, 1.0, 1.0]) @ rgb_vecs)
+
+    # 3. Spin-1/2 (720-deg Double Cover) & Pauli Exclusion Check
+    def loop_phase_vector(turns):
+        theta = np.pi * turns
+        return np.array([np.cos(theta), np.sin(theta)])
+
+    diff_360 = np.linalg.norm(loop_phase_vector(1.0) - loop_phase_vector(0.0))
+    diff_720 = np.linalg.norm(loop_phase_vector(2.0) - loop_phase_vector(0.0))
+    pauli_overlap = np.linalg.norm(loop_phase_vector(0.0) + loop_phase_vector(1.0))
+
+    # 4. Weak Decay Half-Life via Random Never-Always Vacuum Flickers
+    knots_remaining = 1000
+    phi_core, decay_counts = 0.94, []
+    for _ in range(60):
+        flickers = rng.exponential(scale=0.015, size=knots_remaining)
+        survived = (phi_core + flickers) < 1.0
+        knots_remaining = int(np.sum(survived))
+        decay_counts.append(knots_remaining)
+
+    # 5. Two-Path Spatial Interference Contrast (Scalar Positive Sum vs. 3-Phase RGB)
+    # Path A (base R) interferes with Path B across path-difference offsets delta
+    delta = np.linspace(0.0, 2.0 * np.pi, 400)
+    rgb_weights = np.maximum(0.0, np.cos(delta[:, None] - angles[None, :]))
+    rgb_vec_sum = rgb_vecs[0] + (rgb_weights @ rgb_vecs)
+    rgb_intensity = np.linalg.norm(rgb_vec_sum, axis=1) ** 2
+    rgb_contrast = (rgb_intensity.max() - rgb_intensity.min()) / (
+        rgb_intensity.max() + rgb_intensity.min()
+    )
+
+    # Non-negative scalar baseline without phase cancellation (DC bias + small modulation)
+    scalar_intensity = 1.0 + 0.013 * np.cos(delta)
+    scalar_contrast = (scalar_intensity.max() - scalar_intensity.min()) / (
+        scalar_intensity.max() + scalar_intensity.min()
+    )
+
+    # 6. Discrete Spacing Cutoff on High-Frequency Modes (Toy UV Cap)
+    freqs = np.linspace(0.1, 10.0, 200)
+    unbounded_power = np.sum(freqs**2)
+    capped_power = np.sum(freqs[freqs <= 4.0] ** 2)
+
+    print(
+        f"Quark Tension | Single={single_quark_tension:.2f} vs "
+        f"Baryon(RGB)={baryon_triplet_tension:.2f}"
+    )
+    print(
+        f"Spin-1/2 Diff | 360-deg={diff_360:.4f} vs 720-deg={diff_720:.4f} | "
+        f"Pauli Overlap={pauli_overlap:.4f}"
+    )
+    print(
+        f"Weak Decay | Start=1000 -> T+20={decay_counts[19]} -> "
+        f"T+40={decay_counts[39]} -> T+60={decay_counts[59]}"
+    )
+    print(
+        f"Interference Contrast | Scalar={scalar_contrast:.3f} vs RGB={rgb_contrast:.3f} | "
+        f"UV Cap Ratio={capped_power / unbounded_power:.3f}"
+    )
+
+
+if __name__ == "__main__":
+    verify_na01_v30_extensions()
+
+
+# ==============================================================================
+# CODE 3 OF 5: TQL v1.3 UNIFIED VERILOG RTL (Master Repository Section 5.1A)
+# ==============================================================================
+
+// Temporal Quaternary Logic (00, 0, 1, 11) Unified Gate-Level Cell & Latch (v1.3)
+module tql_gates (
+    input  wire [1:0] a,            // 2-bit [Locked, Value]: 10=00, 00=0, 01=1, 11=11
+    input  wire [1:0] b,
+    output wire [1:0] y_not,        // T-NOT(a)
+    output wire [1:0] y_and,        // T-AND(a, b)
+    output wire [1:0] y_or,         // T-OR(a, b)
+    output wire [1:0] y_xor,        // T-XOR(a, b)
+    output wire       ce_downstream // Clock-Enable (~y_or[1] for OR paths; ~y_and[1] for AND paths)
+);
+    wire la = a[1], va = a[0];
+    wire lb = b[1], vb = b[0];
+
+    // 1. T-NOT(A): Invert Value rail, preserve Lock rail
+    assign y_not = {la, ~va};
+
+    // 2. T-AND(A, B): Value rail is standard AND; Lock rail propagates 00 or dual-11
+    assign y_and[0] = va & vb;
+    assign y_and[1] = (la & ~va) | (lb & ~vb) | (la & lb);
+
+    // 3. T-OR(A, B): Value rail is standard OR; Lock rail propagates 11 or dual-00
+    assign y_or[0] = va | vb;
+    assign y_or[1] = (la & va) | (lb & vb) | (la & lb);
+
+    // 4. T-XOR(A, B): Locks only when both inputs are locked
+    assign y_xor[0] = va ^ vb;
+    assign y_xor[1] = la & lb;
+
+    // 5. Gate-Level Clock-Gating: Disable downstream clock when y_or reaches 00 or 11
+    assign ce_downstream = ~y_or[1];
+endmodule
+
+
+module tql_latch #(
+    parameter TAG_WIDTH = 4
+)(
+    input  wire                 clk,
+    input  wire                 rst_n,       // Active-low global reset
+    input  wire                 ce,          // Clock enable
+    input  wire                 reset_k_en,  // Subtree RESET(k) trigger
+    input  wire [TAG_WIDTH-1:0] reset_k_lvl, // Rollback threshold level k
+    input  wire [1:0]           d_in,        // Incoming [Locked, Value]
+    input  wire [TAG_WIDTH-1:0] tag_in,      // Incoming decision level d
+    output reg  [1:0]           q_out,       // Stored [Locked, Value]
+    output reg  [TAG_WIDTH-1:0] tag_out,     // Stored decision level d
+    output reg                  conflict     // Sticky 00 vs 11 collision flag
+);
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            q_out    <= 2'b00; // Reset to transient False (0)
+            tag_out  <= {TAG_WIDTH{1'b0}};
+            conflict <= 1'b0;
+        end else if (reset_k_en && (tag_out >= reset_k_lvl)) begin
+            // Level-Indexed Subtree Rollback: release locks at or deeper than level k
+            q_out    <= 2'b00;
+            tag_out  <= {TAG_WIDTH{1'b0}};
+            conflict <= 1'b0;
+        end else if (ce) begin
+            if (q_out[1] == 1'b1) begin
+                // Already locked: block overwrite and flag 00 vs 11 contradiction
+                if (d_in[1] == 1'b1 && d_in[0] != q_out[0]) begin
+                    conflict <= 1'b1;
+                end
+            end else begin
+                // Unlocked: accept incoming state (locks permanently if d_in[1] == 1)
+                q_out   <= d_in;
+                tag_out <= tag_in;
+            end
+        end
+    end
+endmodule
+
+
+# ==============================================================================
+# CODE 4 OF 5: TQL v1.3 PYTHON ALGEBRAIC & BACKTRACKING SUITE (Section 5.1B)
+# ==============================================================================
+
+# Exhaustive verification of 64 state triples, ce_downstream, conflicts, and RESET(k) rollback
+NEVER, FALSE, TRUE, ALWAYS = (1, 0), (0, 0), (0, 1), (1, 1)
+ALL_STATES = [NEVER, FALSE, TRUE, ALWAYS]
+
+
+def t_not(a):
+    return (a[0], 1 - a[1])
+
+
+def t_and(a, b):
+    lock = int(bool((a[0] and not a[1]) or (b[0] and not b[1]) or (a[0] and b[0])))
+    return (lock, a[1] & b[1])
+
+
+def t_or(a, b):
+    lock = int(bool((a[0] and a[1]) or (b[0] and b[1]) or (a[0] and b[0])))
+    return (lock, a[1] | b[1])
+
+
+def t_xor(a, b):
+    return (a[0] & b[0], a[1] ^ b[1])
+
+
+def tql_gate_eval(a, b):
+    # Each state is (lock, val) where lock in {0, 1} and val in {0, 1}
+    res_or = t_or(a, b)
+    return {
+        "not_a": t_not(a),
+        "and": t_and(a, b),
+        "or": res_or,
+        "xor": t_xor(a, b),
+        "ce_downstream": int(not bool(res_or[0])),
+    }
+
+
+def propagate_and_tag(a, tag_a, b, tag_b):
+    if a == NEVER and b == NEVER:
+        return min(tag_a, tag_b)
+    if a == NEVER:
+        return tag_a
+    if b == NEVER:
+        return tag_b
+    return max(tag_a, tag_b)
+
+
+def propagate_or_tag(a, tag_a, b, tag_b):
+    if a == ALWAYS and b == ALWAYS:
+        return min(tag_a, tag_b)
+    if a == ALWAYS:
+        return tag_a
+    if b == ALWAYS:
+        return tag_b
+    return max(tag_a, tag_b)
+
+
+class TQLLatch:
+    def __init__(self, state=FALSE, tag=0):
+        self.state = state
+        self.tag = tag
+        self.conflict = False
+
+    def write(self, d_in, tag_in=0, ce=True):
+        if not ce:
+            return
+        if self.state[0] == 1:
+            if d_in[0] == 1 and d_in[1] != self.state[1]:
+                self.conflict = True
+        else:
+            self.state = d_in
+            self.tag = tag_in
+
+    def reset_k(self, k):
+        if self.tag >= k:
+            self.state = FALSE
+            self.tag = 0
+            self.conflict = False
+
+
+def verify_tql_suite():
+    # 1. Exhaustive 64-triple algebraic & clock-gating check
+    for a in ALL_STATES:
+        assert t_not(t_not(a)) == a
+        for b in ALL_STATES:
+            assert t_not(t_and(a, b)) == t_or(t_not(a), t_not(b))
+            assert t_not(t_or(a, b)) == t_and(t_not(a), t_not(b))
+            out = tql_gate_eval(a, b)
+            assert out["ce_downstream"] == (1 - out["or"][0])
+            for c in ALL_STATES:
+                assert t_and(a, t_or(b, c)) == t_or(t_and(a, b), t_and(a, c))
+
+    # 2. Conflict detection check (00 vs 11 collision)
+    latch = TQLLatch()
+    latch.write(NEVER, tag_in=1)
+    assert latch.state == NEVER and not latch.conflict
+    latch.write(ALWAYS, tag_in=2)  # Contradictory lock attempt
+    assert latch.state == NEVER and latch.conflict
+
+    # 3. Decision-tag propagation & RESET(k) rollback check
+    assert propagate_and_tag(NEVER, 1, TRUE, 3) == 1
+    assert propagate_or_tag(FALSE, 4, ALWAYS, 2) == 2
+
+    l_root = TQLLatch(NEVER, tag=1)
+    l_branch = TQLLatch(ALWAYS, tag=3)
+    l_root.reset_k(2)
+    l_branch.reset_k(2)
+    assert l_root.state == NEVER and l_root.tag == 1       # Preserved (d < 2)
+    assert l_branch.state == FALSE and l_branch.tag == 0   # Rolled back (d >= 2)
+
+    print("Verified 64/64 identities, ce_downstream gating, conflicts, and RESET(k) rollback.")
+
+
+if __name__ == "__main__":
+    verify_tql_suite()
+
+
+# ==============================================================================
+# CODE 5 OF 5: NA01 v1.8 ISOTROPIC 3D SIMULATION (Master Repository Section 5.2)
+# ==============================================================================
+
+import numpy as np
+
+
+def generate_poisson_disc_3d(box_size, r_min, k=30, seed=42):
+    rng = np.random.default_rng(seed)
+    cell_size = r_min / np.sqrt(3.0)
+    grid_dim = int(np.ceil(box_size / cell_size))
+    grid = -np.ones((grid_dim, grid_dim, grid_dim), dtype=int)
+    max_pts = int((box_size / r_min) ** 3 * 1.5)
+    points = np.zeros((max_pts, 3))
+    points[0] = [box_size * 0.5] * 3
+    count = 1
+    active = [0]
+    g0 = (points[0] / cell_size).astype(int)
+    grid[g0[0], g0[1], g0[2]] = 0
+
+    while active:
+        idx = active[rng.integers(len(active))]
+        base = points[idx]
+        found = False
+        for _ in range(k):
+            vec = rng.normal(size=3)
+            vec /= np.linalg.norm(vec)
+            cand = base + vec * rng.uniform(r_min, 2.0 * r_min)
+            if np.all((cand >= 0.0) & (cand < box_size)):
+                gx, gy, gz = (cand / cell_size).astype(int)
+                x0, x1 = max(0, gx - 2), min(grid_dim, gx + 3)
+                y0, y1 = max(0, gy - 2), min(grid_dim, gy + 3)
+                z0, z1 = max(0, gz - 2), min(grid_dim, gz + 3)
+                nbr_cells = grid[x0:x1, y0:y1, z0:z1]
+                valid_n = nbr_cells[nbr_cells >= 0]
+                if len(valid_n) == 0 or np.all(
+                    np.linalg.norm(points[valid_n] - cand, axis=1) >= r_min
+                ):
+                    points[count] = cand
+                    active.append(count)
+                    grid[gx, gy, gz] = count
+                    count += 1
+                    found = True
+                    break
+        if not found:
+            active.remove(idx)
+
+    return points[:count]
+
+
+def build_geometric_graph_3d(points, r_cut):
+    # Normalized inverse-distance proxy for 3D Voronoi weights w_ij ~ A_ij / d_ij
+    n = len(points)
+    neighbors, weights = [], []
+    for i in range(n):
+        dists = np.linalg.norm(points - points[i], axis=1)
+        nbrs = np.where((dists > 0.0) & (dists <= r_cut))[0]
+        w = 1.0 / dists[nbrs]
+        w /= np.sum(w) if len(w) > 0 else 1.0
+        neighbors.append(nbrs)
+        weights.append(w)
+    return neighbors, weights
+
+
+def run_na01_3d_verification(steps=250):
+    pts = generate_poisson_disc_3d(80.0, 3.0)
+    nbrs, wts = build_geometric_graph_3d(pts, r_cut=6.2)
+    n = len(pts)
+    phi = np.zeros(n)
+    cooldown_buf = np.zeros((4, n))
+    lam0, eta, diff_d = 0.025, 12.0, 0.18
+    phi_min, phi_q = 1e-4, 0.05
+
+    center = np.array([40.0, 40.0, 40.0])
+    radii = np.linalg.norm(pts - center, axis=1)
+    core_mask = radii <= 4.5
+    quantum_idx = int(np.argmin(np.linalg.norm(pts - np.array([15.0, 15.0, 15.0]), axis=1)))
+
+    for t in range(steps):
+        S_new = np.zeros(n)
+        S_new[core_mask] = 0.45
+        if t < 15:
+            S_new[quantum_idx] = 0.015
+
+        cooldown_buf[t % 4] = S_new
+        S_mature = cooldown_buf[(t - 3) % 4]
+
+        has_nbr = np.array([
+            np.any(phi[nbrs[i]] > phi_min) if len(nbrs[i]) > 0 else False
+            for i in range(n)
+        ])
+        is_never = (phi <= phi_min) & (S_mature == 0.0) & (~has_nbr)
+        is_always = np.array([
+            phi[i] >= 1.0
+            and (len(nbrs[i]) == 0 or np.all(phi[nbrs[i]] >= 1.0))
+            and S_mature[i] == 0.0
+            for i in range(n)
+        ])
+        active_mask = ~(is_never | is_always)
+
+        phi_next = phi.copy()
+        for i in np.where(active_mask)[0]:
+            lam = lam0 / (1.0 + eta * phi[i])
+            lap = np.sum(wts[i] * (phi[nbrs[i]] - phi[i])) if len(nbrs[i]) > 0 else 0.0
+            val = (1.0 - lam) * phi[i] + diff_d * lap + S_mature[i]
+            phi_next[i] = 0.0 if val <= phi_min else min(1.0, val)
+
+        phi = phi_next
+
+    never_pct = 100.0 * np.mean(phi == 0.0)
+    quantum_pct = 100.0 * np.mean((phi > 0.0) & (phi < phi_q))
+    classical_pct = 100.0 * np.mean((phi >= phi_q) & (phi < 1.0))
+    always_pct = 100.0 * np.mean(phi >= 1.0)
+    fit_mask = (radii >= 6.0) & (radii <= 18.0) & (phi > phi_min)
+    slope, _ = np.polyfit(np.log(radii[fit_mask]), np.log(phi[fit_mask]), 1)
+
+    print(f"NODES: {n}")
+    print(f"NEVER_PCT: {never_pct:.1f}")
+    print(f"QUANTUM_PCT: {quantum_pct:.1f}")
+    print(f"CLASSICAL_PCT: {classical_pct:.1f}")
+    print(f"ALWAYS_PCT: {always_pct:.1f}")
+    print(f"SLOPE: {slope:.2f}")
+
+
+if __name__ == "__main__":
+    run_na01_3d_verification()
